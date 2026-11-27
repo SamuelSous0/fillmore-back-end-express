@@ -1,9 +1,22 @@
 import cors from "cors";
 
+const defaultOrigins = [
+  "http://localhost:3000",
+  "http://localhost:3001",
+  "http://localhost:8081",
+  "https://sammuelvss.github.io",
+  "https://samuelsous0.github.io",
+];
+
 const allowedOriginsEnv = process.env.ALLOWED_ORIGINS;
 const allowedOrigins = allowedOriginsEnv
-  ? allowedOriginsEnv.split(",").map((origin) => origin.trim())
-  : ["http://localhost:3000", "http://localhost:3001"];
+  ? Array.from(
+      new Set([
+        ...defaultOrigins,
+        ...allowedOriginsEnv.split(",").map((origin) => origin.trim()),
+      ]),
+    )
+  : defaultOrigins;
 
 const corsOptions = {
   origin: (origin, callback) => {
@@ -12,7 +25,7 @@ const corsOptions = {
       return callback(null, true);
     }
 
-    if (allowedOrigins.includes(origin)) {
+    if (allowedOrigins.includes(origin) || origin.endsWith(".github.io")) {
       return callback(null, true);
     }
 
