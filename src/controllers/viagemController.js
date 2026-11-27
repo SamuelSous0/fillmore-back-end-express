@@ -144,10 +144,64 @@ const deleteViagem = async (req, res) => {
   return res.status(204).send();
 };
 
+// --- Endpoints Públicos para Link Rápido do Responsável via WhatsApp ---
+
+const getViagensPublico = async (req, res) => {
+  const { alunoId } = req.params;
+  const { data } = req.query;
+
+  const aluno = await alunoService.getAlunoById(alunoId);
+  if (!aluno) {
+    throw new AppError("Aluno não encontrado.", 404);
+  }
+
+  const viagens = await viagemService.getViagensDoAluno(alunoId, { data });
+  return res.status(200).send(viagens);
+};
+
+const createViagemPublico = async (req, res) => {
+  const { alunoId } = req.params;
+  const { data, turnoCancelado, motivoCancelamento } = req.body || {};
+
+  const aluno = await alunoService.getAlunoById(alunoId);
+  if (!aluno) {
+    throw new AppError("Aluno não encontrado.", 404);
+  }
+
+  if (!data || !turnoCancelado) {
+    throw new AppError("Data e turno cancelado são obrigatórios.", 400);
+  }
+
+  const viagem = await viagemService.createViagem(alunoId, {
+    data,
+    turnoCancelado,
+    canceladaPeloResponsavel: true,
+    motivoCancelamento:
+      motivoCancelamento || "Avisado pelo responsável via link do WhatsApp",
+  });
+
+  return res.status(201).send(viagem);
+};
+
+const deleteViagemPublico = async (req, res) => {
+  const { alunoId, id } = req.params;
+
+  const existente = await viagemService.getViagemById(id);
+  if (!existente || existente.alunoId !== alunoId) {
+    throw new AppError("Cancelamento de viagem não encontrado.", 404);
+  }
+
+  await viagemService.deleteViagem(id);
+  return res.status(204).send();
+};
+
 export default {
   getViagensDoAluno,
   getViagem,
   createViagem,
   updateViagem,
   deleteViagem,
+  getViagensPublico,
+  createViagemPublico,
+  deleteViagemPublico,
 };

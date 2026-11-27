@@ -4,6 +4,11 @@ import { authMiddleware } from "../middlewares/index.js";
 
 const router = express.Router();
 
+// Rotas públicas para o Link Rápido do Responsável via WhatsApp (sem exigir login do pai)
+router.get("/public/alunos/:alunoId/viagens", viagemController.getViagensPublico);
+router.post("/public/alunos/:alunoId/viagens", viagemController.createViagemPublico);
+router.delete("/public/alunos/:alunoId/viagens/:id", viagemController.deleteViagemPublico);
+
 // Listar cancelamentos de viagem do aluno
 router.get("/alunos/:alunoId/viagens", authMiddleware, viagemController.getViagensDoAluno);
 
