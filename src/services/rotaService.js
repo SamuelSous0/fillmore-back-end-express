@@ -52,11 +52,48 @@ const extrairDiaSemana = (dataISO) => {
 };
 
 // Resolve o endereço e GPS do aluno para a data e o sentido (IDA ou VOLTA),
-// priorizando exceções por dia da semana em agendaEnderecos (ex: Seg manhã Pai, Qui tarde Mãe)
+// priorizando: 1º) urgência pontual na data exata (alteracoesPontuais),
+// 2º) exceção semanal por dia da semana (agendaEnderecos),
+// 3º) endereço padrão de IDA ou VOLTA
 export const resolverEnderecoAlunoNoDia = (aluno, dataReferencia, sentido = "IDA") => {
   const ehVolta = String(sentido || "IDA").toUpperCase() === "VOLTA";
   const sentidoAlvo = ehVolta ? "VOLTA" : "IDA";
-  const diaSemana = extrairDiaSemana(dataReferencia);
+  const dataAlvo = String(dataReferencia || "").slice(0, 10);
+  const diaSemana = extrairDiaSemana(dataAlvo);
+
+  const pontuais = Array.isArray(aluno.alteracoesPontuais)
+    ? aluno.alteracoesPontuais
+    : [];
+  if (pontuais.length > 0 && dataAlvo) {
+    const doDiaExato = pontuais.filter(
+      (p) => p && p.endereco && String(p.data || "").slice(0, 10) === dataAlvo,
+    );
+    const pontualMatch =
+      doDiaExato.find(
+        (p) => String(p.sentido || "AMBOS").toUpperCase() === sentidoAlvo,
+      ) ||
+      doDiaExato.find(
+        (p) => String(p.sentido || "AMBOS").toUpperCase() === "AMBOS",
+      );
+
+    if (pontualMatch) {
+      return {
+        endereco: pontualMatch.endereco,
+        lat:
+          pontualMatch.latitude !== null && pontualMatch.latitude !== undefined
+            ? Number(pontualMatch.latitude)
+            : null,
+        lng:
+          pontualMatch.longitude !== null && pontualMatch.longitude !== undefined
+            ? Number(pontualMatch.longitude)
+            : null,
+        apelido: pontualMatch.apelido || "Urgência avisada pelo responsável",
+        isEnderecoEspecialDia: true,
+        isUrgenciaResponsavel: true,
+        diaSemana,
+      };
+    }
+  }
 
   const agenda = Array.isArray(aluno.agendaEnderecos) ? aluno.agendaEnderecos : [];
   if (agenda.length > 0) {
@@ -337,6 +374,7 @@ const otimizarRota = async (
         endereco: resolvido.endereco,
         apelidoEndereco: resolvido.apelido,
         isEnderecoEspecialDia: resolvido.isEnderecoEspecialDia,
+        isUrgenciaResponsavel: Boolean(resolvido.isUrgenciaResponsavel),
       });
     } else {
       semCoordenadas.push({
@@ -346,6 +384,7 @@ const otimizarRota = async (
         endereco: resolvido.endereco,
         apelidoEndereco: resolvido.apelido,
         isEnderecoEspecialDia: resolvido.isEnderecoEspecialDia,
+        isUrgenciaResponsavel: Boolean(resolvido.isUrgenciaResponsavel),
       });
     }
   }
@@ -413,6 +452,7 @@ const otimizarRota = async (
       endereco: escolhido.endereco,
       apelidoEndereco: escolhido.apelidoEndereco,
       isEnderecoEspecialDia: escolhido.isEnderecoEspecialDia,
+      isUrgenciaResponsavel: escolhido.isUrgenciaResponsavel,
       latitude: escolhido.lat,
       longitude: escolhido.lng,
       contatoEntrega: {
@@ -440,6 +480,7 @@ const otimizarRota = async (
       endereco: item.endereco,
       apelidoEndereco: item.apelidoEndereco,
       isEnderecoEspecialDia: item.isEnderecoEspecialDia,
+      isUrgenciaResponsavel: item.isUrgenciaResponsavel,
       latitude: null,
       longitude: null,
       contatoEntrega: {

@@ -1,5 +1,58 @@
-import { viagemService, alunoService } from "../services/index.js";
+import models from "../models/index.js";
+import { viagemService, alunoService, rotaService } from "../services/index.js";
 import { AppError } from "../utils/index.js";
+
+const getHojeRecifeISO = () =>
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Recife",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+
+const validarDataHojeOuFutura = (dataISO) => {
+  const limpa = String(dataISO || "").trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(limpa)) {
+    throw new AppError("Informe uma data válida (AAAA-MM-DD).", 400);
+  }
+  const hoje = getHojeRecifeISO();
+  if (limpa < hoje) {
+    throw new AppError(
+      "Não é permitido registrar alterações para datas passadas. Escolha hoje ou uma data futura.",
+      400,
+    );
+  }
+  return limpa;
+};
+
+const geocodificarFallbackServidor = async (endereco) => {
+  try {
+    const base = String(endereco || "").trim();
+    if (!base) return null;
+    const termo = /recife|pe\b|pernambuco/i.test(base)
+      ? base
+      : `${base}, Recife - PE, Brasil`;
+    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=br&q=${encodeURIComponent(termo)}`;
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": "FillmoreTransporteEscolar/2.0 (recife-pe)",
+        "Accept-Language": "pt-BR",
+      },
+    });
+    if (!res.ok) return null;
+    const lista = await res.json();
+    if (Array.isArray(lista) && lista.length > 0) {
+      const lat = Number.parseFloat(lista[0].lat);
+      const lng = Number.parseFloat(lista[0].lon);
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        return { latitude: lat, longitude: lng };
+      }
+    }
+  } catch {
+    // fallback silencioso
+  }
+  return null;
+};
 
 // Verifica se o usuário autenticado tem permissão para ler dados do aluno
 const verificarAcessoAoAluno = async (alunoId, req) => {
@@ -48,7 +101,6 @@ const verificarPermissaoGerenciamento = async (alunoId, req) => {
     return aluno;
   }
 
-  // Motorista também pode registrar cancelamento em caso de imprevisto
   if (req.user?.tipo === "MOTORISTA") {
     return aluno;
   }
@@ -161,21 +213,39 @@ const getViagensPublico = async (req, res) => {
     throw new AppError("Aluno não encontrado.", 404);
   }
 
-  const viagens = await viagemService.getViagensDoAluno(alunoId, { data });
+  const hoje = getHojeRecifeISO();
+  const viagensTodas = await viagemService.getViagensDoAluno(alunoId, { data });
+  const viagensAtivas = Array.isArray(viagensTodas)
+    ? viagensTodas
+        .filter((v) => String(v.data).slice(0, 10) >= hoje)
+        .sort((a, b) => String(a.data).localeCompare(String(b.data)))
+    : [];
+
+  const pontuaisAtivas = (
+    Array.isArray(aluno.alteracoesPontuais) ? aluno.alteracoesPontuais : []
+  )
+    .filter((p) => p && String(p.data || "").slice(0, 10) >= hoje)
+    .sort((a, b) => String(a.data).localeCompare(String(b.data)));
+
   if (String(meta) === "1" || String(meta) === "true") {
     return res.status(200).send({
+      hojeServidor: hoje,
       aluno: {
         id: aluno.id,
         nome: aluno.nome,
         escola: aluno.escola,
         modalidade: aluno.modalidade || "IDA_E_VOLTA",
+        enderecoEmbarque: aluno.enderecoEmbarque || null,
+        enderecoDesembarque: aluno.enderecoDesembarque || null,
         turnoRotaIda: aluno.rotaIda?.turno || null,
         turnoRotaVolta: aluno.rotaVolta?.turno || null,
       },
-      viagens,
+      viagens: viagensAtivas,
+      alteracoesPontuais: pontuaisAtivas,
     });
   }
-  return res.status(200).send(viagens);
+
+  return res.status(200).send(viagensAtivas);
 };
 
 const createViagemPublico = async (req, res) => {
@@ -188,13 +258,11 @@ const createViagemPublico = async (req, res) => {
     throw new AppError("Aluno não encontrado.", 404);
   }
 
-  if (!data || !turnoCancelado) {
-    throw new AppError("Data e turno cancelado são obrigatórios.", 400);
-  }
+  const dataValida = validarDataHojeOuFutura(data);
 
   const viagem = await viagemService.createViagem(alunoId, {
-    data,
-    turnoCancelado,
+    data: dataValida,
+    turnoCancelado: turnoCancelado || "AMBOS",
     sentidoCancelado,
     canceladaPeloResponsavel: true,
     motivoCancelamento:
@@ -216,6 +284,132 @@ const deleteViagemPublico = async (req, res) => {
   return res.status(204).send();
 };
 
+const salvarEnderecoUrgenciaPublico = async (req, res) => {
+  const { alunoId } = req.params;
+  const { data, sentido, endereco, observacao, latitude, longitude } =
+    req.body || {};
+
+  const aluno = await models.Aluno.findByPk(alunoId);
+  if (!aluno) {
+    throw new AppError("Aluno não encontrado.", 404);
+  }
+
+  const dataValida = validarDataHojeOuFutura(data);
+  const enderecoLimpo = String(endereco || "").trim();
+  if (enderecoLimpo.length < 4) {
+    throw new AppError("Informe o endereço completo para a alteração pontual.", 400);
+  }
+
+  let sentidoNorm = String(sentido || "AMBOS").toUpperCase();
+  if (sentidoNorm !== "IDA" && sentidoNorm !== "VOLTA") {
+    sentidoNorm = "AMBOS";
+  }
+  if (aluno.modalidade === "APENAS_IDA") sentidoNorm = "IDA";
+  if (aluno.modalidade === "APENAS_VOLTA") sentidoNorm = "VOLTA";
+
+  let latFinal =
+    latitude !== null && latitude !== undefined && latitude !== ""
+      ? Number(latitude)
+      : null;
+  let lngFinal =
+    longitude !== null && longitude !== undefined && longitude !== ""
+      ? Number(longitude)
+      : null;
+
+  if (!Number.isFinite(latFinal) || !Number.isFinite(lngFinal)) {
+    const geo = await geocodificarFallbackServidor(enderecoLimpo);
+    latFinal = geo?.latitude ?? null;
+    lngFinal = geo?.longitude ?? null;
+  }
+
+  const hoje = getHojeRecifeISO();
+  const atuais = (
+    Array.isArray(aluno.alteracoesPontuais) ? aluno.alteracoesPontuais : []
+  ).filter((p) => p && String(p.data || "").slice(0, 10) >= hoje);
+
+  // Substitui alteração existente na mesma data com sentido igual (ou se AMBOS substitui ambos)
+  const restantes = atuais.filter((p) => {
+    if (String(p.data).slice(0, 10) !== dataValida) return true;
+    if (sentidoNorm === "AMBOS" || p.sentido === "AMBOS") return false;
+    return p.sentido !== sentidoNorm;
+  });
+
+  const novoItem = {
+    id: `urg-${Date.now()}`,
+    data: dataValida,
+    sentido: sentidoNorm,
+    apelido: observacao
+      ? `Urgência (${String(observacao).trim()})`
+      : "Urgência avisada pelo responsável",
+    endereco: enderecoLimpo,
+    latitude: latFinal,
+    longitude: lngFinal,
+    criadoEm: new Date().toISOString(),
+  };
+
+  const novaLista = [...restantes, novoItem].sort((a, b) =>
+    String(a.data).localeCompare(String(b.data)),
+  );
+
+  await aluno.update({ alteracoesPontuais: novaLista });
+
+  // Recalcula rota de hoje automaticamente se aplicável
+  try {
+    if (dataValida === hoje) {
+      if (aluno.rotaIdaId && (sentidoNorm === "IDA" || sentidoNorm === "AMBOS")) {
+        await rotaService.otimizarRota(aluno.rotaIdaId, null, {
+          data: dataValida,
+          sentido: "IDA",
+          salvarNoBanco: true,
+        });
+      }
+      if (
+        aluno.rotaVoltaId &&
+        (sentidoNorm === "VOLTA" || sentidoNorm === "AMBOS")
+      ) {
+        await rotaService.otimizarRota(aluno.rotaVoltaId, null, {
+          data: dataValida,
+          sentido: "VOLTA",
+          salvarNoBanco: true,
+        });
+      }
+    }
+
+    const sentidoTexto =
+      sentidoNorm === "IDA"
+        ? "só na ida"
+        : sentidoNorm === "VOLTA"
+          ? "só na volta"
+          : "na ida e na volta";
+    await models.Notificacao.create({
+      alunoId,
+      tipo: "GERAL",
+      mensagem: `📍 Endereço temporário de ${aluno.nome} em ${dataValida} (${sentidoTexto}): ${enderecoLimpo}`,
+    });
+  } catch (err) {
+    console.error("Aviso ao recalcular/notificar urgência de endereço:", err?.message || err);
+  }
+
+  return res.status(201).send(novoItem);
+};
+
+const removerEnderecoUrgenciaPublico = async (req, res) => {
+  const { alunoId, id } = req.params;
+
+  const aluno = await models.Aluno.findByPk(alunoId);
+  if (!aluno) {
+    throw new AppError("Aluno não encontrado.", 404);
+  }
+
+  const atuais = Array.isArray(aluno.alteracoesPontuais)
+    ? aluno.alteracoesPontuais
+    : [];
+  const filtradas = atuais.filter((p) => p && String(p.id) !== String(id));
+
+  await aluno.update({ alteracoesPontuais: filtradas });
+  return res.status(204).send();
+};
+
 export default {
   getViagensDoAluno,
   getViagem,
@@ -225,4 +419,6 @@ export default {
   getViagensPublico,
   createViagemPublico,
   deleteViagemPublico,
+  salvarEnderecoUrgenciaPublico,
+  removerEnderecoUrgenciaPublico,
 };

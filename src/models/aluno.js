@@ -97,6 +97,11 @@ const getAlunoModel = (sequelize, { DataTypes }) => {
         allowNull: true,
         defaultValue: [],
       },
+      alteracoesPontuais: {
+        type: DataTypes.JSONB,
+        allowNull: true,
+        defaultValue: [],
+      },
     },
     {
       tableName: "alunos",

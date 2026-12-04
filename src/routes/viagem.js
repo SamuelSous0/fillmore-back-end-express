@@ -8,6 +8,8 @@ const router = express.Router();
 router.get("/public/alunos/:alunoId/viagens", viagemController.getViagensPublico);
 router.post("/public/alunos/:alunoId/viagens", viagemController.createViagemPublico);
 router.delete("/public/alunos/:alunoId/viagens/:id", viagemController.deleteViagemPublico);
+router.post("/public/alunos/:alunoId/endereco-urgencia", viagemController.salvarEnderecoUrgenciaPublico);
+router.delete("/public/alunos/:alunoId/endereco-urgencia/:id", viagemController.removerEnderecoUrgenciaPublico);
 
 // Listar cancelamentos de viagem do aluno
 router.get("/alunos/:alunoId/viagens", authMiddleware, viagemController.getViagensDoAluno);
