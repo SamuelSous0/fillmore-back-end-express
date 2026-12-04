@@ -46,13 +46,14 @@ const verificarPermissaoMotorista = async (alunoId, req) => {
 // Lista as presenças de um aluno
 const getPresencasDoAluno = async (req, res) => {
   const { alunoId } = req.params;
-  const { data, turno } = req.query;
+  const { data, turno, sentido } = req.query;
 
   await verificarAcessoAoAluno(alunoId, req);
 
   const presencas = await presencaService.getPresencasDoAluno(alunoId, {
     data,
     turno,
+    sentido,
   });
 
   return res.status(200).send(presencas);
@@ -76,7 +77,7 @@ const getPresenca = async (req, res) => {
 // Cria um registro de presença
 const createPresenca = async (req, res) => {
   const { alunoId } = req.params;
-  const { data, turno, embarcou, horarioEmbarque } = req.body || {};
+  const { data, turno, sentido, embarcou, horarioEmbarque } = req.body || {};
 
   await verificarPermissaoMotorista(alunoId, req);
 
@@ -87,6 +88,7 @@ const createPresenca = async (req, res) => {
   const presenca = await presencaService.createPresenca(alunoId, {
     data,
     turno,
+    sentido,
     embarcou,
     horarioEmbarque,
   });

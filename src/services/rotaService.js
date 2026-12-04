@@ -16,7 +16,7 @@ const getRotaIncludes = () => [
 // Aplica fator de tortuosidade viária urbana (1.3x) para estimativa realista de rua
 const calcularDistanciaKm = (lat1, lng1, lat2, lng2) => {
   const toRad = (deg) => (deg * Math.PI) / 180;
-  const R = 6371; // Raio da Terra em km
+  const R = 6371;
 
   const dLat = toRad(lat2 - lat1);
   const dLng = toRad(lng2 - lng1);
@@ -40,6 +40,80 @@ const calcularTempoTrechoMin = (distanciaKm, incluirParada = true) => {
   const TEMPO_EMBARQUE_MIN = incluirParada ? 2 : 0;
   const minutosDeslocamento = (distanciaKm / VELOCIDADE_MEDIA_KMH) * 60;
   return Math.max(1, Math.round(minutosDeslocamento + TEMPO_EMBARQUE_MIN));
+};
+
+const extrairDiaSemana = (dataISO) => {
+  const partes = String(dataISO || "").slice(0, 10).split("-").map(Number);
+  if (partes.length !== 3 || partes.some((n) => Number.isNaN(n))) {
+    return new Date().getDay();
+  }
+  const [ano, mes, dia] = partes;
+  return new Date(ano, mes - 1, dia).getDay(); // 0=Dom, 1=Seg ... 6=Sab
+};
+
+// Resolve o endereço e GPS do aluno para a data e o sentido (IDA ou VOLTA),
+// priorizando exceções por dia da semana em agendaEnderecos (ex: Seg manhã Pai, Qui tarde Mãe)
+export const resolverEnderecoAlunoNoDia = (aluno, dataReferencia, sentido = "IDA") => {
+  const ehVolta = String(sentido || "IDA").toUpperCase() === "VOLTA";
+  const sentidoAlvo = ehVolta ? "VOLTA" : "IDA";
+  const diaSemana = extrairDiaSemana(dataReferencia);
+
+  const agenda = Array.isArray(aluno.agendaEnderecos) ? aluno.agendaEnderecos : [];
+  if (agenda.length > 0) {
+    const candidatosDia = agenda.filter((regra) => {
+      if (!regra || !regra.endereco) return false;
+      const dias = Array.isArray(regra.diasSemana)
+        ? regra.diasSemana.map(Number)
+        : regra.diaSemana !== undefined
+          ? [Number(regra.diaSemana)]
+          : [];
+      return dias.includes(diaSemana);
+    });
+
+    const regraExata =
+      candidatosDia.find(
+        (r) => String(r.sentido || "AMBOS").toUpperCase() === sentidoAlvo,
+      ) ||
+      candidatosDia.find(
+        (r) => String(r.sentido || "AMBOS").toUpperCase() === "AMBOS",
+      );
+
+    if (regraExata) {
+      return {
+        endereco: regraExata.endereco,
+        lat:
+          regraExata.latitude !== null && regraExata.latitude !== undefined
+            ? Number(regraExata.latitude)
+            : null,
+        lng:
+          regraExata.longitude !== null && regraExata.longitude !== undefined
+            ? Number(regraExata.longitude)
+            : null,
+        apelido: regraExata.apelido || null,
+        isEnderecoEspecialDia: true,
+        diaSemana,
+      };
+    }
+  }
+
+  const latPadrao = ehVolta
+    ? (aluno.latitudeDesembarque ?? aluno.latitudeEmbarque)
+    : (aluno.latitudeEmbarque ?? aluno.latitudeDesembarque);
+  const lngPadrao = ehVolta
+    ? (aluno.longitudeDesembarque ?? aluno.longitudeEmbarque)
+    : (aluno.longitudeEmbarque ?? aluno.longitudeDesembarque);
+  const endPadrao = ehVolta
+    ? (aluno.enderecoDesembarque ?? aluno.enderecoEmbarque)
+    : (aluno.enderecoEmbarque ?? aluno.enderecoDesembarque);
+
+  return {
+    endereco: endPadrao || null,
+    lat: latPadrao !== null && latPadrao !== undefined ? Number(latPadrao) : null,
+    lng: lngPadrao !== null && lngPadrao !== undefined ? Number(lngPadrao) : null,
+    apelido: null,
+    isEnderecoEspecialDia: false,
+    diaSemana,
+  };
 };
 
 const getAllRotas = async (motoristaId) => {
@@ -127,7 +201,7 @@ const deleteRota = async (id, motoristaId) => {
   return true;
 };
 
-const validarCapacidadeRota = async (rotaId) => {
+const validarCapacidadeRota = async (rotaId, sentido = "IDA", ignoreAlunoId = null) => {
   const rota = await models.Rota.findByPk(rotaId, {
     include: [{ model: models.Motorista, as: "motorista" }],
   });
@@ -137,18 +211,21 @@ const validarCapacidadeRota = async (rotaId) => {
   }
 
   const capacidadeMaxima = rota.motorista?.capacidadeVan ?? 15;
+  const ehVolta = String(sentido || "IDA").toUpperCase() === "VOLTA";
+  const fkField = ehVolta ? "rotaVoltaId" : "rotaIdaId";
   let vagasOcupadas = 0;
 
   if (models.Aluno) {
-    const fkField = rota.turno === "TARDE" ? "rotaVoltaId" : "rotaIdaId";
-    vagasOcupadas = await models.Aluno.count({
-      where: { [fkField]: rota.id },
-    });
+    const whereClause = { [fkField]: rota.id };
+    if (ignoreAlunoId) {
+      whereClause.id = { [Op.ne]: ignoreAlunoId };
+    }
+    vagasOcupadas = await models.Aluno.count({ where: whereClause });
   }
 
   if (vagasOcupadas >= capacidadeMaxima) {
     throw new AppError(
-      `Capacidade máxima da van para esta rota (${rota.turno}) foi atingida.`,
+      `Capacidade máxima da van para esta rota (${ehVolta ? "Volta" : "Ida"}) foi atingida.`,
       409,
     );
   }
@@ -161,11 +238,11 @@ const validarCapacidadeRota = async (rotaId) => {
   };
 };
 
-// Calcula a Rota Inteligente (Vizinho Mais Próximo + filtro de viagens canceladas no dia)
+// Calcula a Rota Inteligente separando Turno (MANHA | TARDE) e Sentido (IDA | VOLTA)
 const otimizarRota = async (
   id,
   motoristaId,
-  { data, salvarNoBanco = true } = {},
+  { data, sentido = "IDA", salvarNoBanco = true } = {},
 ) => {
   const rota = await getRotaById(id, motoristaId);
   if (!rota) {
@@ -181,16 +258,23 @@ const otimizarRota = async (
       day: "2-digit",
     }).format(new Date());
 
-  const ehTarde = rota.turno === "TARDE";
-  const fkField = ehTarde ? "rotaVoltaId" : "rotaIdaId";
-  const ordemField = ehTarde ? "ordemNaRotaVolta" : "ordemNaRotaIda";
-  const tipoParada = ehTarde ? "DESEMBARQUE" : "EMBARQUE";
+  const sentidoEfetivo =
+    String(sentido || "IDA").toUpperCase() === "VOLTA" ? "VOLTA" : "IDA";
+  const ehVolta = sentidoEfetivo === "VOLTA";
+  const fkField = ehVolta ? "rotaVoltaId" : "rotaIdaId";
+  const ordemField = ehVolta ? "ordemNaRotaVolta" : "ordemNaRotaIda";
+  const tipoParada = ehVolta ? "DESEMBARQUE" : "EMBARQUE";
 
-  const alunosDaRota = await models.Aluno.findAll({
+  const alunosVinculadosRaw = await models.Aluno.findAll({
     where: { [fkField]: rota.id },
   });
 
-  // Verifica quais alunos cancelaram a viagem nesta data e turno
+  // Garante compatibilidade com a modalidade contratada pelo aluno
+  const alunosDaRota = alunosVinculadosRaw.filter((a) =>
+    ehVolta ? a.modalidade !== "APENAS_IDA" : a.modalidade !== "APENAS_VOLTA",
+  );
+
+  // Verifica quais alunos cancelaram a viagem nesta data, turno e sentido
   const alunoIds = alunosDaRota.map((a) => a.id);
   const cancelamentosHoje =
     alunoIds.length > 0 && models.ViagemDiaria
@@ -203,9 +287,13 @@ const otimizarRota = async (
         })
       : [];
 
-  const mapaCancelamentos = new Map(
-    cancelamentosHoje.map((c) => [c.alunoId, c]),
-  );
+  const mapaCancelamentos = new Map();
+  for (const c of cancelamentosHoje) {
+    const sentidoCanc = String(c.sentidoCancelado || "AMBOS").toUpperCase();
+    if (sentidoCanc === sentidoEfetivo || sentidoCanc === "AMBOS") {
+      mapaCancelamentos.set(c.alunoId, c);
+    }
+  }
 
   const alunosAtivos = [];
   const alunosCanceladosNoDia = [];
@@ -217,6 +305,7 @@ const otimizarRota = async (
         alunoId: aluno.id,
         alunoNome: aluno.nome,
         turnoCancelado: cancelamento.turnoCancelado,
+        sentidoCancelado: cancelamento.sentidoCancelado || "AMBOS",
         motivoCancelamento: cancelamento.motivoCancelamento,
       });
     } else {
@@ -224,36 +313,62 @@ const otimizarRota = async (
     }
   }
 
-  // Extrai coordenadas conforme o turno (MANHA = embarque, TARDE = desembarque)
+  // Extrai coordenadas resolvendo primeiro a agenda por dia da semana e depois o endereço de IDA/VOLTA
   const comCoordenadas = [];
   const semCoordenadas = [];
 
   for (const aluno of alunosAtivos) {
-    const lat = ehTarde
-      ? (aluno.latitudeDesembarque ?? aluno.latitudeEmbarque)
-      : (aluno.latitudeEmbarque ?? aluno.latitudeDesembarque);
-    const lng = ehTarde
-      ? (aluno.longitudeDesembarque ?? aluno.longitudeEmbarque)
-      : (aluno.longitudeEmbarque ?? aluno.longitudeDesembarque);
-    const endereco = ehTarde
-      ? (aluno.enderecoDesembarque ?? aluno.enderecoEmbarque)
-      : (aluno.enderecoEmbarque ?? aluno.enderecoDesembarque);
+    const resolvido = resolverEnderecoAlunoNoDia(
+      aluno,
+      dataReferencia,
+      sentidoEfetivo,
+    );
 
-    if (lat !== null && lat !== undefined && lng !== null && lng !== undefined) {
-      comCoordenadas.push({ aluno, lat: Number(lat), lng: Number(lng), endereco });
+    if (
+      resolvido.lat !== null &&
+      !Number.isNaN(resolvido.lat) &&
+      resolvido.lng !== null &&
+      !Number.isNaN(resolvido.lng)
+    ) {
+      comCoordenadas.push({
+        aluno,
+        lat: resolvido.lat,
+        lng: resolvido.lng,
+        endereco: resolvido.endereco,
+        apelidoEndereco: resolvido.apelido,
+        isEnderecoEspecialDia: resolvido.isEnderecoEspecialDia,
+      });
     } else {
-      semCoordenadas.push({ aluno, lat: null, lng: null, endereco });
+      semCoordenadas.push({
+        aluno,
+        lat: null,
+        lng: null,
+        endereco: resolvido.endereco,
+        apelidoEndereco: resolvido.apelido,
+        isEnderecoEspecialDia: resolvido.isEnderecoEspecialDia,
+      });
     }
   }
 
-  // Define ponto de partida (pontoInicial da rota ou primeiro aluno com coordenada)
+  // Na IDA: sai do pontoInicial (garagem/bairro) e termina no pontoFinal (escola).
+  // Na VOLTA: sai do pontoFinal (escola) e termina no pontoInicial (garagem/bairro).
+  const partidaRotaLat = ehVolta
+    ? (rota.pontoFinalLat ?? rota.pontoInicialLat)
+    : (rota.pontoInicialLat ?? rota.pontoFinalLat);
+  const partidaRotaLng = ehVolta
+    ? (rota.pontoFinalLng ?? rota.pontoInicialLng)
+    : (rota.pontoInicialLng ?? rota.pontoFinalLng);
+
+  const destinoRotaLat = ehVolta ? rota.pontoInicialLat : rota.pontoFinalLat;
+  const destinoRotaLng = ehVolta ? rota.pontoInicialLng : rota.pontoFinalLng;
+
   let atualLat =
-    rota.pontoInicialLat !== null && rota.pontoInicialLat !== undefined
-      ? Number(rota.pontoInicialLat)
+    partidaRotaLat !== null && partidaRotaLat !== undefined
+      ? Number(partidaRotaLat)
       : (comCoordenadas[0]?.lat ?? -8.1189);
   let atualLng =
-    rota.pontoInicialLng !== null && rota.pontoInicialLng !== undefined
-      ? Number(rota.pontoInicialLng)
+    partidaRotaLng !== null && partidaRotaLng !== undefined
+      ? Number(partidaRotaLng)
       : (comCoordenadas[0]?.lng ?? -34.8988);
 
   // Algoritmo do Vizinho Mais Próximo (Nearest Neighbor)
@@ -292,8 +407,12 @@ const otimizarRota = async (
       alunoId: escolhido.aluno.id,
       alunoNome: escolhido.aluno.nome,
       escola: escolhido.aluno.escola,
+      modalidade: escolhido.aluno.modalidade,
       tipoParada,
+      sentido: sentidoEfetivo,
       endereco: escolhido.endereco,
+      apelidoEndereco: escolhido.apelidoEndereco,
+      isEnderecoEspecialDia: escolhido.isEnderecoEspecialDia,
       latitude: escolhido.lat,
       longitude: escolhido.lng,
       contatoEntrega: {
@@ -315,8 +434,12 @@ const otimizarRota = async (
       alunoId: item.aluno.id,
       alunoNome: item.aluno.nome,
       escola: item.aluno.escola,
+      modalidade: item.aluno.modalidade,
       tipoParada,
+      sentido: sentidoEfetivo,
       endereco: item.endereco,
+      apelidoEndereco: item.apelidoEndereco,
+      isEnderecoEspecialDia: item.isEnderecoEspecialDia,
       latitude: null,
       longitude: null,
       contatoEntrega: {
@@ -329,21 +452,21 @@ const otimizarRota = async (
     tempoEstimadoMin += 2;
   }
 
-  // Soma trecho até o ponto final (ex.: escola na manhã ou ponto final na tarde)
+  // Soma trecho até o destino final (Escola na IDA; Ponto base na VOLTA)
   let trechoFinalKm = 0;
   let trechoFinalMin = 0;
   if (
     paradas.length > 0 &&
-    rota.pontoFinalLat !== null &&
-    rota.pontoFinalLat !== undefined &&
-    rota.pontoFinalLng !== null &&
-    rota.pontoFinalLng !== undefined
+    destinoRotaLat !== null &&
+    destinoRotaLat !== undefined &&
+    destinoRotaLng !== null &&
+    destinoRotaLng !== undefined
   ) {
     trechoFinalKm = calcularDistanciaKm(
       atualLat,
       atualLng,
-      Number(rota.pontoFinalLat),
-      Number(rota.pontoFinalLng),
+      Number(destinoRotaLat),
+      Number(destinoRotaLng),
     );
     trechoFinalMin = calcularTempoTrechoMin(trechoFinalKm, false);
     distanciaTotalKm += trechoFinalKm;
@@ -352,7 +475,7 @@ const otimizarRota = async (
 
   distanciaTotalKm = Number(distanciaTotalKm.toFixed(2));
 
-  // Persiste a nova ordem de embarque/desembarque e métricas da rota
+  // Persiste a nova ordem de embarque/desembarque (e métricas na IDA como referência principal)
   if (salvarNoBanco) {
     for (const parada of paradas) {
       await models.Aluno.update(
@@ -361,7 +484,7 @@ const otimizarRota = async (
       );
     }
 
-    if (paradas.length > 0) {
+    if (paradas.length > 0 && !ehVolta) {
       await rota.update({
         distanciaTotalKm,
         tempoEstimadoMin,
@@ -371,12 +494,12 @@ const otimizarRota = async (
 
   // Monta array de waypoints prontos para renderização no mapa no Front-end
   const waypoints = [];
-  if (rota.pontoInicialLat !== null && rota.pontoInicialLng !== null) {
+  if (partidaRotaLat !== null && partidaRotaLat !== undefined && partidaRotaLng !== null && partidaRotaLng !== undefined) {
     waypoints.push({
       tipo: "INICIO",
-      descricao: "Ponto de partida da rota",
-      latitude: Number(rota.pontoInicialLat),
-      longitude: Number(rota.pontoInicialLng),
+      descricao: ehVolta ? "Saída da escola" : "Ponto de partida da rota",
+      latitude: Number(partidaRotaLat),
+      longitude: Number(partidaRotaLng),
     });
   }
 
@@ -388,18 +511,20 @@ const otimizarRota = async (
         alunoId: p.alunoId,
         alunoNome: p.alunoNome,
         endereco: p.endereco,
+        apelidoEndereco: p.apelidoEndereco,
+        isEnderecoEspecialDia: p.isEnderecoEspecialDia,
         latitude: p.latitude,
         longitude: p.longitude,
       });
     }
   }
 
-  if (rota.pontoFinalLat !== null && rota.pontoFinalLng !== null) {
+  if (destinoRotaLat !== null && destinoRotaLat !== undefined && destinoRotaLng !== null && destinoRotaLng !== undefined) {
     waypoints.push({
       tipo: "FIM",
-      descricao: "Destino final da rota",
-      latitude: Number(rota.pontoFinalLat),
-      longitude: Number(rota.pontoFinalLng),
+      descricao: ehVolta ? "Fim da rota / Ponto base" : "Chegada na escola",
+      latitude: Number(destinoRotaLat),
+      longitude: Number(destinoRotaLng),
       distanciaTrechoFinalKm: trechoFinalKm,
       tempoTrechoFinalMin: trechoFinalMin,
     });
@@ -409,6 +534,7 @@ const otimizarRota = async (
     rotaId: rota.id,
     nome: rota.nome,
     turno: rota.turno,
+    sentido: sentidoEfetivo,
     dataReferencia,
     resumo: {
       totalAlunosVinculados: alunosDaRota.length,
@@ -418,13 +544,13 @@ const otimizarRota = async (
       tempoEstimadoMin,
     },
     pontoInicial: {
-      latitude: rota.pontoInicialLat,
-      longitude: rota.pontoInicialLng,
+      latitude: partidaRotaLat ?? null,
+      longitude: partidaRotaLng ?? null,
     },
     paradas,
     pontoFinal: {
-      latitude: rota.pontoFinalLat,
-      longitude: rota.pontoFinalLng,
+      latitude: destinoRotaLat ?? null,
+      longitude: destinoRotaLng ?? null,
     },
     alunosCanceladosNoDia,
     waypoints,
@@ -439,4 +565,5 @@ export default {
   deleteRota,
   validarCapacidadeRota,
   otimizarRota,
+  resolverEnderecoAlunoNoDia,
 };

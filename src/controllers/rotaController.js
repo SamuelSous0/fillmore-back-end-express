@@ -83,23 +83,27 @@ const deleteRota = async (req, res) => {
 const otimizarRota = async (req, res) => {
   const motoristaId = ensureMotorista(req);
   const data = req.body?.data || req.query?.data;
+  const sentido = req.body?.sentido || req.query?.sentido || "IDA";
 
   const resultado = await rotaService.otimizarRota(req.params.id, motoristaId, {
     data,
+    sentido,
     salvarNoBanco: true,
   });
 
   return res.status(200).send(resultado);
 };
 
-// Obtém o trajeto inteligente do dia (excluindo alunos com viagem cancelada na data)
+// Obtém o trajeto inteligente do dia (excluindo alunos com viagem cancelada na data/sentido)
 const getTrajetoOtimizado = async (req, res) => {
   const motoristaId =
     req.user?.tipo === "MOTORISTA" ? req.user?.motorista?.id : null;
   const data = req.query?.data;
+  const sentido = req.query?.sentido || "IDA";
 
   const resultado = await rotaService.otimizarRota(req.params.id, motoristaId, {
     data,
+    sentido,
     salvarNoBanco: Boolean(motoristaId),
   });
 

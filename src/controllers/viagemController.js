@@ -86,8 +86,13 @@ const getViagem = async (req, res) => {
 // Registra cancelamento de viagem
 const createViagem = async (req, res) => {
   const { alunoId } = req.params;
-  const { data, turnoCancelado, canceladaPeloResponsavel, motivoCancelamento } =
-    req.body || {};
+  const {
+    data,
+    turnoCancelado,
+    sentidoCancelado,
+    canceladaPeloResponsavel,
+    motivoCancelamento,
+  } = req.body || {};
 
   await verificarPermissaoGerenciamento(alunoId, req);
 
@@ -100,6 +105,7 @@ const createViagem = async (req, res) => {
   const viagem = await viagemService.createViagem(alunoId, {
     data,
     turnoCancelado,
+    sentidoCancelado,
     canceladaPeloResponsavel:
       canceladaPeloResponsavel !== undefined
         ? canceladaPeloResponsavel
@@ -148,7 +154,7 @@ const deleteViagem = async (req, res) => {
 
 const getViagensPublico = async (req, res) => {
   const { alunoId } = req.params;
-  const { data } = req.query;
+  const { data, meta } = req.query;
 
   const aluno = await alunoService.getAlunoById(alunoId);
   if (!aluno) {
@@ -156,12 +162,26 @@ const getViagensPublico = async (req, res) => {
   }
 
   const viagens = await viagemService.getViagensDoAluno(alunoId, { data });
+  if (String(meta) === "1" || String(meta) === "true") {
+    return res.status(200).send({
+      aluno: {
+        id: aluno.id,
+        nome: aluno.nome,
+        escola: aluno.escola,
+        modalidade: aluno.modalidade || "IDA_E_VOLTA",
+        turnoRotaIda: aluno.rotaIda?.turno || null,
+        turnoRotaVolta: aluno.rotaVolta?.turno || null,
+      },
+      viagens,
+    });
+  }
   return res.status(200).send(viagens);
 };
 
 const createViagemPublico = async (req, res) => {
   const { alunoId } = req.params;
-  const { data, turnoCancelado, motivoCancelamento } = req.body || {};
+  const { data, turnoCancelado, sentidoCancelado, motivoCancelamento } =
+    req.body || {};
 
   const aluno = await alunoService.getAlunoById(alunoId);
   if (!aluno) {
@@ -175,6 +195,7 @@ const createViagemPublico = async (req, res) => {
   const viagem = await viagemService.createViagem(alunoId, {
     data,
     turnoCancelado,
+    sentidoCancelado,
     canceladaPeloResponsavel: true,
     motivoCancelamento:
       motivoCancelamento || "Avisado pelo responsável via link do WhatsApp",

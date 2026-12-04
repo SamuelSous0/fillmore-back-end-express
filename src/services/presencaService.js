@@ -1,8 +1,11 @@
 import models from "../models/index.js";
 import { AppError } from "../utils/index.js";
 
-// Lista presenças de um aluno, com filtro opcional por data e turno.
-const getPresencasDoAluno = async (alunoId, { data, turno } = {}) => {
+const normalizarSentido = (sentido) =>
+  String(sentido || "IDA").toUpperCase() === "VOLTA" ? "VOLTA" : "IDA";
+
+// Lista presenças de um aluno, com filtro opcional por data, turno e sentido.
+const getPresencasDoAluno = async (alunoId, { data, turno, sentido } = {}) => {
   const where = { alunoId };
 
   if (data) {
@@ -11,6 +14,10 @@ const getPresencasDoAluno = async (alunoId, { data, turno } = {}) => {
 
   if (turno) {
     where.turno = turno;
+  }
+
+  if (sentido) {
+    where.sentido = normalizarSentido(sentido);
   }
 
   return await models.Presenca.findAll({
@@ -49,7 +56,7 @@ const getPresencaById = async (id) => {
   });
 };
 
-// Cria uma presença para o aluno.
+// Cria uma presença para o aluno (separada por sentido IDA ou VOLTA).
 const createPresenca = async (alunoId, dados) => {
   const aluno = await models.Aluno.findByPk(alunoId);
 
@@ -57,28 +64,35 @@ const createPresenca = async (alunoId, dados) => {
     throw new AppError("Aluno não encontrado.", 404);
   }
 
-  const { data, turno, embarcou, horarioEmbarque } = dados;
+  const { data, turno, sentido, embarcou, horarioEmbarque } = dados;
 
   if (!data || !turno) {
     throw new AppError("Data e turno são obrigatórios.", 400);
   }
 
-  // Verifica se já existe registro de presença nesta data e turno para este aluno
-  const existente = await models.Presenca.findOne({
+  const sentidoEfetivo = normalizarSentido(sentido);
+
+  // Verifica se já existe registro de presença nesta data, turno e sentido para este aluno
+  const candidatas = await models.Presenca.findAll({
     where: { alunoId, data, turno },
   });
+  const existente = candidatas.find(
+    (p) => normalizarSentido(p.sentido) === sentidoEfetivo,
+  );
 
   if (existente) {
-    throw new AppError(
-      "Já existe registro de presença para este aluno nesta data e turno.",
-      409,
-    );
+    return await existente.update({
+      embarcou: embarcou !== undefined ? embarcou : true,
+      horarioEmbarque: horarioEmbarque !== undefined ? horarioEmbarque : existente.horarioEmbarque,
+      sentido: sentidoEfetivo,
+    });
   }
 
   return await models.Presenca.create({
     alunoId,
     data,
     turno,
+    sentido: sentidoEfetivo,
     embarcou: embarcou !== undefined ? embarcou : true,
     horarioEmbarque: horarioEmbarque || null,
   });
@@ -92,35 +106,12 @@ const updatePresenca = async (id, dados) => {
     throw new AppError("Registro de presença não encontrado.", 404);
   }
 
-  const { data, turno, embarcou, horarioEmbarque } = dados;
-
-  // Se alterar data ou turno, verificar duplicidade
-  if (
-    (data && data !== presenca.data) ||
-    (turno && turno !== presenca.turno)
-  ) {
-    const novaData = data || presenca.data;
-    const novoTurno = turno || presenca.turno;
-
-    const conflito = await models.Presenca.findOne({
-      where: {
-        alunoId: presenca.alunoId,
-        data: novaData,
-        turno: novoTurno,
-      },
-    });
-
-    if (conflito && conflito.id !== id) {
-      throw new AppError(
-        "Já existe registro de presença para este aluno nesta data e turno.",
-        409,
-      );
-    }
-  }
+  const { data, turno, sentido, embarcou, horarioEmbarque } = dados;
 
   return await presenca.update({
     ...(data !== undefined && { data }),
     ...(turno !== undefined && { turno }),
+    ...(sentido !== undefined && { sentido: normalizarSentido(sentido) }),
     ...(embarcou !== undefined && { embarcou }),
     ...(horarioEmbarque !== undefined && { horarioEmbarque }),
   });

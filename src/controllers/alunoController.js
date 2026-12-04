@@ -46,6 +46,7 @@ const createAluno = async (req, res) => {
     nomeContatoEntrega,
     telefoneContatoEntrega,
     diaVencimentoMensalidade,
+    agendaEnderecos,
   } = req.body || {};
 
   const targetResponsavelId = responsavelId || req.user?.responsavel?.id;
@@ -87,6 +88,7 @@ const createAluno = async (req, res) => {
     nomeContatoEntrega,
     telefoneContatoEntrega,
     diaVencimentoMensalidade,
+    agendaEnderecos,
   });
 
   return res.status(201).send(aluno);
@@ -156,7 +158,8 @@ const vincularAlunoNaRota = async (req, res) => {
 
 const removerAlunoDaRota = async (req, res) => {
   const { rotaId, alunoId } = req.params;
-  await alunoService.desassociarAlunoDaRota(alunoId, rotaId);
+  const { sentido } = req.query || {};
+  await alunoService.desassociarAlunoDaRota(alunoId, rotaId, { sentido });
   return res.status(204).send();
 };
 

@@ -31,6 +31,11 @@ const getPresencaModel = (sequelize, { DataTypes }) => {
           },
         },
       },
+      sentido: {
+        type: DataTypes.STRING(16),
+        allowNull: true,
+        defaultValue: "IDA",
+      },
       embarcou: {
         type: DataTypes.BOOLEAN,
         allowNull: false,

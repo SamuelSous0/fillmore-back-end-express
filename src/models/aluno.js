@@ -92,6 +92,11 @@ const getAlunoModel = (sequelize, { DataTypes }) => {
           max: { args: [31], msg: "O dia de vencimento deve ser entre 1 e 31." },
         },
       },
+      agendaEnderecos: {
+        type: DataTypes.JSONB,
+        allowNull: true,
+        defaultValue: [],
+      },
     },
     {
       tableName: "alunos",

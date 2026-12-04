@@ -31,6 +31,11 @@ const getViagemDiariaModel = (sequelize, { DataTypes }) => {
           },
         },
       },
+      sentidoCancelado: {
+        type: DataTypes.STRING(16),
+        allowNull: true,
+        defaultValue: "AMBOS",
+      },
       canceladaPeloResponsavel: {
         type: DataTypes.BOOLEAN,
         allowNull: false,

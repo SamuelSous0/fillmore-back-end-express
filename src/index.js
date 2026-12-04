@@ -31,6 +31,27 @@ app.use(logMiddleware);
 // 5. Rate limit geral (100 req / 15 min)
 app.use(limiterMiddleware);
 
+let schemaReadyPromise = null;
+const ensureSchemaUpToDate = () => {
+  if (!schemaReadyPromise) {
+    schemaReadyPromise = (async () => {
+      await sequelize.query(
+        'ALTER TABLE alunos ADD COLUMN IF NOT EXISTS "agendaEnderecos" JSONB DEFAULT \'[]\'::jsonb;',
+      );
+      await sequelize.query(
+        'ALTER TABLE presencas ADD COLUMN IF NOT EXISTS "sentido" VARCHAR(16) DEFAULT \'IDA\';',
+      );
+      await sequelize.query(
+        'ALTER TABLE viagens_diarias ADD COLUMN IF NOT EXISTS "sentidoCancelado" VARCHAR(16) DEFAULT \'AMBOS\';',
+      );
+    })().catch((err) => {
+      schemaReadyPromise = null;
+      console.error("Aviso ao verificar colunas incrementais do banco:", err?.message || err);
+    });
+  }
+  return schemaReadyPromise;
+};
+
 // 6. Rotas da aplicação
 app.get("/", (req, res) => {
   return res.status(200).send({
@@ -38,6 +59,11 @@ app.get("/", (req, res) => {
     description: "Back-end Express 5 para transporte escolar informal (Recife)",
     status: "online",
   });
+});
+
+app.use(async (_req, _res, next) => {
+  await ensureSchemaUpToDate();
+  next();
 });
 
 app.use("/session", routes.session);
