@@ -45,6 +45,9 @@ const ensureSchemaUpToDate = () => {
         'ALTER TABLE alunos ADD COLUMN IF NOT EXISTS "vinculosRotas" JSONB DEFAULT \'[]\'::jsonb;',
       );
       await sequelize.query(
+        'ALTER TABLE rotas ADD COLUMN IF NOT EXISTS "diasSemana" JSONB DEFAULT \'[1,2,3,4,5]\'::jsonb;',
+      );
+      await sequelize.query(
         'ALTER TABLE presencas ADD COLUMN IF NOT EXISTS "sentido" VARCHAR(16) DEFAULT \'IDA\';',
       );
       await sequelize.query(

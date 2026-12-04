@@ -1,6 +1,9 @@
 import models from "../models/index.js";
 import { AppError } from "../utils/index.js";
-import rotaService, { extrairVinculosEfetivos } from "./rotaService.js";
+import rotaService, {
+  extrairVinculosEfetivos,
+  normalizarDiasSemanaOpcional,
+} from "./rotaService.js";
 
 const normalizarAgendaEnderecos = (agenda) => {
   if (!Array.isArray(agenda)) return [];
@@ -333,6 +336,10 @@ const associarAlunoARota = async (alunoId, rotaId, options = {}) => {
     rotaId: rotaIdStr,
     ida: vaiIda,
     volta: vaiVolta,
+    diasSemana:
+      options.diasSemana !== undefined
+        ? normalizarDiasSemanaOpcional(options.diasSemana)
+        : (anterior?.diasSemana ?? null),
     ordemIda:
       vaiIda && options.ordemNaRota !== undefined
         ? options.ordemNaRota

@@ -37,6 +37,7 @@ const createRota = async (req, res) => {
     pontoFinalLng,
     distanciaTotalKm,
     tempoEstimadoMin,
+    diasSemana,
   } = req.body || {};
 
   if (!nome || !turno) {
@@ -52,6 +53,7 @@ const createRota = async (req, res) => {
     pontoFinalLng,
     distanciaTotalKm,
     tempoEstimadoMin,
+    diasSemana,
   });
 
   return res.status(201).send(rota);

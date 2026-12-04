@@ -146,6 +146,7 @@ const vincularAlunoNaRota = async (req, res) => {
     alunoId,
     tipoTrajeto,
     ordemNaRota,
+    diasSemana,
     enderecoIda,
     latitudeIda,
     longitudeIda,
@@ -161,6 +162,7 @@ const vincularAlunoNaRota = async (req, res) => {
   const aluno = await alunoService.associarAlunoARota(alunoId, rotaId, {
     tipoTrajeto,
     ordemNaRota,
+    diasSemana,
     enderecoIda,
     latitudeIda,
     longitudeIda,

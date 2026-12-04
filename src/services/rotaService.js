@@ -12,6 +12,39 @@ const getRotaIncludes = () => [
     : []),
 ];
 
+const ORDEM_DIAS = [1, 2, 3, 4, 5, 6, 0];
+
+export const normalizarDiasSemanaRota = (dias) => {
+  if (!Array.isArray(dias) || dias.length === 0) return [1, 2, 3, 4, 5];
+  const validos = [
+    ...new Set(
+      dias
+        .map((d) => Number(d))
+        .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6),
+    ),
+  ].sort((a, b) => ORDEM_DIAS.indexOf(a) - ORDEM_DIAS.indexOf(b));
+  return validos.length > 0 ? validos : [1, 2, 3, 4, 5];
+};
+
+export const normalizarDiasSemanaOpcional = (dias) => {
+  if (!Array.isArray(dias) || dias.length === 0) return null;
+  const validos = [
+    ...new Set(
+      dias
+        .map((d) => Number(d))
+        .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6),
+    ),
+  ].sort((a, b) => ORDEM_DIAS.indexOf(a) - ORDEM_DIAS.indexOf(b));
+  return validos.length > 0 ? validos : null;
+};
+
+export const obterDiasEfetivosVinculo = (rota, vinculo) => {
+  const diasRota = normalizarDiasSemanaRota(rota?.diasSemana);
+  const diasVinculo = normalizarDiasSemanaOpcional(vinculo?.diasSemana);
+  if (!diasVinculo) return diasRota;
+  return diasRota.filter((d) => diasVinculo.includes(d));
+};
+
 // Combina vinculosRotas (múltiplas rotas) + colunas legadas rotaIdaId/rotaVoltaId
 export const extrairVinculosEfetivos = (aluno) => {
   const mapa = new Map();
@@ -23,6 +56,7 @@ export const extrairVinculosEfetivos = (aluno) => {
       rotaId: String(v.rotaId),
       ida: Boolean(v.ida),
       volta: Boolean(v.volta),
+      diasSemana: normalizarDiasSemanaOpcional(v.diasSemana),
       ordemIda: v.ordemIda ?? null,
       ordemVolta: v.ordemVolta ?? null,
       enderecoIda: v.enderecoIda || null,
@@ -40,6 +74,7 @@ export const extrairVinculosEfetivos = (aluno) => {
       rotaId: k,
       ida: false,
       volta: false,
+      diasSemana: null,
       ordemIda: aluno.ordemNaRotaIda ?? null,
       ordemVolta: null,
       enderecoIda: null,
@@ -60,6 +95,7 @@ export const extrairVinculosEfetivos = (aluno) => {
       rotaId: k,
       ida: false,
       volta: false,
+      diasSemana: null,
       ordemIda: null,
       ordemVolta: aluno.ordemNaRotaVolta ?? null,
       enderecoIda: null,
@@ -75,6 +111,62 @@ export const extrairVinculosEfetivos = (aluno) => {
   }
 
   return Array.from(mapa.values()).filter((v) => v.ida || v.volta);
+};
+
+export const obterProgramacaoSemanalAluno = async (aluno) => {
+  const vinculos = extrairVinculosEfetivos(aluno);
+  if (vinculos.length === 0) {
+    return {
+      vinculos: [],
+      programacaoSemanal: {},
+      diasComTransporte: [],
+      turnosVinculados: [],
+    };
+  }
+
+  const rotasIds = [...new Set(vinculos.map((v) => v.rotaId))];
+  const rotas = await models.Rota.findAll({
+    where: { id: rotasIds },
+    attributes: ["id", "nome", "turno", "diasSemana"],
+  });
+  const mapaRotas = new Map(rotas.map((r) => [String(r.id), r]));
+
+  const programacaoSemanal = {};
+  const diasSet = new Set();
+  const turnosSet = new Set();
+
+  for (const v of vinculos) {
+    const rota = mapaRotas.get(String(v.rotaId));
+    if (!rota) continue;
+    const turnoRota = rota.turno === "TARDE" ? "TARDE" : "MANHA";
+    const diasEfetivos = obterDiasEfetivosVinculo(rota, v);
+    const vaiIda = Boolean(v.ida && aluno.modalidade !== "APENAS_VOLTA");
+    const vaiVolta = Boolean(v.volta && aluno.modalidade !== "APENAS_IDA");
+    if (!vaiIda && !vaiVolta) continue;
+
+    turnosSet.add(turnoRota);
+
+    for (const d of diasEfetivos) {
+      diasSet.add(d);
+      const key = String(d);
+      if (!programacaoSemanal[key]) programacaoSemanal[key] = {};
+      if (!programacaoSemanal[key][turnoRota]) programacaoSemanal[key][turnoRota] = [];
+      const arr = programacaoSemanal[key][turnoRota];
+      if (vaiIda && !arr.includes("IDA")) arr.push("IDA");
+      if (vaiVolta && !arr.includes("VOLTA")) arr.push("VOLTA");
+    }
+  }
+
+  const diasComTransporte = Array.from(diasSet).sort(
+    (a, b) => ORDEM_DIAS.indexOf(a) - ORDEM_DIAS.indexOf(b),
+  );
+
+  return {
+    vinculos,
+    programacaoSemanal,
+    diasComTransporte,
+    turnosVinculados: Array.from(turnosSet),
+  };
 };
 
 // Fórmula de Haversine para calcular distância em km entre duas coordenadas
@@ -366,6 +458,7 @@ const createRota = async (
     pontoFinalLng,
     distanciaTotalKm,
     tempoEstimadoMin,
+    diasSemana,
   },
 ) => {
   const rota = await models.Rota.create({
@@ -378,6 +471,7 @@ const createRota = async (
     pontoFinalLng: pontoFinalLng !== undefined ? pontoFinalLng : null,
     distanciaTotalKm: distanciaTotalKm !== undefined ? distanciaTotalKm : null,
     tempoEstimadoMin: tempoEstimadoMin !== undefined ? tempoEstimadoMin : null,
+    diasSemana: normalizarDiasSemanaRota(diasSemana),
   });
 
   return await getRotaById(rota.id, motoristaId);
@@ -398,6 +492,9 @@ const updateRota = async (id, motoristaId, data) => {
   if (data.pontoFinalLng !== undefined) updateData.pontoFinalLng = data.pontoFinalLng;
   if (data.distanciaTotalKm !== undefined) updateData.distanciaTotalKm = data.distanciaTotalKm;
   if (data.tempoEstimadoMin !== undefined) updateData.tempoEstimadoMin = data.tempoEstimadoMin;
+  if (data.diasSemana !== undefined) {
+    updateData.diasSemana = normalizarDiasSemanaRota(data.diasSemana);
+  }
 
   if (Object.keys(updateData).length > 0) {
     await rota.update(updateData);
@@ -427,9 +524,23 @@ const deleteRota = async (id, motoristaId) => {
   return true;
 };
 
-export const listarAlunosDaRotaPorSentido = async (rotaId, sentido = "IDA") => {
+export const listarAlunosDaRotaPorSentido = async (
+  rotaId,
+  sentido = "IDA",
+  { diaSemana = null, rotaObj = null } = {},
+) => {
   if (!models.Aluno) return [];
   const ehVolta = String(sentido || "IDA").toUpperCase() === "VOLTA";
+  const rota =
+    rotaObj || (diaSemana !== null ? await models.Rota.findByPk(rotaId) : null);
+
+  if (diaSemana !== null && rota) {
+    const diasRota = normalizarDiasSemanaRota(rota.diasSemana);
+    if (!diasRota.includes(Number(diaSemana))) {
+      return [];
+    }
+  }
+
   const todos = await models.Aluno.findAll();
   const rotaIdStr = String(rotaId);
 
@@ -440,7 +551,15 @@ export const listarAlunosDaRotaPorSentido = async (rotaId, sentido = "IDA") => {
       (v) => String(v.rotaId) === rotaIdStr,
     );
     if (!vinculo) return false;
-    return ehVolta ? vinculo.volta : vinculo.ida;
+    const temSentido = ehVolta ? vinculo.volta : vinculo.ida;
+    if (!temSentido) return false;
+
+    if (diaSemana !== null && rota) {
+      const diasEfetivos = obterDiasEfetivosVinculo(rota, vinculo);
+      if (!diasEfetivos.includes(Number(diaSemana))) return false;
+    }
+
+    return true;
   });
 };
 
@@ -501,7 +620,46 @@ const otimizarRota = async (
   const ordemField = ehVolta ? "ordemNaRotaVolta" : "ordemNaRotaIda";
   const tipoParada = ehVolta ? "DESEMBARQUE" : "EMBARQUE";
 
-  const alunosDaRota = await listarAlunosDaRotaPorSentido(rota.id, sentidoEfetivo);
+  const diaSemana = extrairDiaSemana(dataReferencia);
+  const diasSemanaRota = normalizarDiasSemanaRota(rota.diasSemana);
+  const rotaOperaNoDia = diasSemanaRota.includes(diaSemana);
+
+  if (!rotaOperaNoDia) {
+    return {
+      rotaId: rota.id,
+      nome: rota.nome,
+      turno: rota.turno,
+      sentido: sentidoEfetivo,
+      dataReferencia,
+      rotaOperaNoDia: false,
+      diasSemana: diasSemanaRota,
+      avisoDiaSemOperacao: "Esta rota não opera neste dia da semana.",
+      resumo: {
+        totalAlunosVinculados: 0,
+        alunosAtivosHoje: 0,
+        alunosAusentesHoje: 0,
+        distanciaTotalKm: 0,
+        tempoEstimadoMin: 0,
+      },
+      pontoInicial: {
+        latitude: ehVolta ? rota.pontoFinalLat ?? null : rota.pontoInicialLat ?? null,
+        longitude: ehVolta ? rota.pontoFinalLng ?? null : rota.pontoInicialLng ?? null,
+      },
+      paradas: [],
+      pontoFinal: {
+        latitude: ehVolta ? rota.pontoInicialLat ?? null : rota.pontoFinalLat ?? null,
+        longitude: ehVolta ? rota.pontoInicialLng ?? null : rota.pontoFinalLng ?? null,
+      },
+      alunosCanceladosNoDia: [],
+      waypoints: [],
+    };
+  }
+
+  const alunosDaRota = await listarAlunosDaRotaPorSentido(
+    rota.id,
+    sentidoEfetivo,
+    { diaSemana, rotaObj: rota },
+  );
 
   // Verifica quais alunos cancelaram a viagem nesta data, turno e sentido
   const alunoIds = alunosDaRota.map((a) => a.id);
@@ -798,6 +956,8 @@ const otimizarRota = async (
     turno: rota.turno,
     sentido: sentidoEfetivo,
     dataReferencia,
+    rotaOperaNoDia: true,
+    diasSemana: diasSemanaRota,
     resumo: {
       totalAlunosVinculados: alunosDaRota.length,
       alunosAtivosHoje: alunosAtivos.length,
@@ -830,4 +990,9 @@ export default {
   resolverEnderecoAlunoNoDia,
   extrairVinculosEfetivos,
   listarAlunosDaRotaPorSentido,
+  normalizarDiasSemanaRota,
+  normalizarDiasSemanaOpcional,
+  obterDiasEfetivosVinculo,
+  obterProgramacaoSemanalAluno,
+  extrairDiaSemana,
 };

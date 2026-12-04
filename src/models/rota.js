@@ -53,6 +53,11 @@ const getRotaModel = (sequelize, { DataTypes }) => {
         type: DataTypes.INTEGER,
         allowNull: true,
       },
+      diasSemana: {
+        type: DataTypes.JSONB,
+        allowNull: true,
+        defaultValue: [1, 2, 3, 4, 5],
+      },
     },
     {
       tableName: "rotas",
