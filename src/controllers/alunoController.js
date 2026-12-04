@@ -142,7 +142,17 @@ const getAlunosDaRota = async (req, res) => {
 
 const vincularAlunoNaRota = async (req, res) => {
   const { rotaId } = req.params;
-  const { alunoId, tipoTrajeto, ordemNaRota } = req.body || {};
+  const {
+    alunoId,
+    tipoTrajeto,
+    ordemNaRota,
+    enderecoIda,
+    latitudeIda,
+    longitudeIda,
+    enderecoVolta,
+    latitudeVolta,
+    longitudeVolta,
+  } = req.body || {};
 
   if (!alunoId) {
     throw new AppError("O campo alunoId é obrigatório no corpo da requisição.", 400);
@@ -151,6 +161,12 @@ const vincularAlunoNaRota = async (req, res) => {
   const aluno = await alunoService.associarAlunoARota(alunoId, rotaId, {
     tipoTrajeto,
     ordemNaRota,
+    enderecoIda,
+    latitudeIda,
+    longitudeIda,
+    enderecoVolta,
+    latitudeVolta,
+    longitudeVolta,
   });
 
   return res.status(200).send(aluno);

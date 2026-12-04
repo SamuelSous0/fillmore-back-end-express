@@ -1,7 +1,6 @@
-import { Op } from "sequelize";
 import models from "../models/index.js";
 import { AppError } from "../utils/index.js";
-import rotaService from "./rotaService.js";
+import rotaService, { extrairVinculosEfetivos } from "./rotaService.js";
 
 const normalizarAgendaEnderecos = (agenda) => {
   if (!Array.isArray(agenda)) return [];
@@ -25,6 +24,11 @@ const normalizarAgendaEnderecos = (agenda) => {
         sentidoUpper === "IDA" || sentidoUpper === "VOLTA"
           ? sentidoUpper
           : "AMBOS";
+      const turnoUpper = String(item.turno || "TODOS").toUpperCase();
+      const turno =
+        turnoUpper === "MANHA" || turnoUpper === "TARDE"
+          ? turnoUpper
+          : "TODOS";
       const lat =
         item.latitude !== null && item.latitude !== undefined && item.latitude !== ""
           ? Number(item.latitude)
@@ -37,6 +41,7 @@ const normalizarAgendaEnderecos = (agenda) => {
       return {
         id: String(item.id || `regra-${Date.now()}-${idx}`),
         diasSemana,
+        turno,
         sentido,
         apelido: item.apelido ? String(item.apelido).trim() : null,
         endereco: String(item.endereco).trim(),
@@ -45,6 +50,30 @@ const normalizarAgendaEnderecos = (agenda) => {
       };
     })
     .filter((item) => item.diasSemana.length > 0);
+};
+
+const normalizarCoord = (val) => {
+  if (val === null || val === undefined || val === "") return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+};
+
+const sincronizarFKsLegadas = (vinculos, modalidade) => {
+  const primeiroIda =
+    modalidade === "APENAS_VOLTA"
+      ? null
+      : vinculos.find((v) => v.ida) || null;
+  const primeiroVolta =
+    modalidade === "APENAS_IDA"
+      ? null
+      : vinculos.find((v) => v.volta) || null;
+
+  return {
+    rotaIdaId: primeiroIda ? primeiroIda.rotaId : null,
+    ordemNaRotaIda: primeiroIda ? (primeiroIda.ordemIda ?? null) : null,
+    rotaVoltaId: primeiroVolta ? primeiroVolta.rotaId : null,
+    ordemNaRotaVolta: primeiroVolta ? (primeiroVolta.ordemVolta ?? null) : null,
+  };
 };
 
 const getAlunoIncludes = () => [
@@ -93,6 +122,54 @@ const createAluno = async (data) => {
     await rotaService.validarCapacidadeRota(rotaVoltaFinal, "VOLTA");
   }
 
+  const vinculosIniciais = [];
+  if (rotaIdaFinal && rotaVoltaFinal && String(rotaIdaFinal) === String(rotaVoltaFinal)) {
+    vinculosIniciais.push({
+      rotaId: String(rotaIdaFinal),
+      ida: true,
+      volta: true,
+      ordemIda: data.ordemNaRotaIda ?? null,
+      ordemVolta: data.ordemNaRotaVolta ?? null,
+      enderecoIda: null,
+      latitudeIda: null,
+      longitudeIda: null,
+      enderecoVolta: null,
+      latitudeVolta: null,
+      longitudeVolta: null,
+    });
+  } else {
+    if (rotaIdaFinal) {
+      vinculosIniciais.push({
+        rotaId: String(rotaIdaFinal),
+        ida: true,
+        volta: false,
+        ordemIda: data.ordemNaRotaIda ?? null,
+        ordemVolta: null,
+        enderecoIda: null,
+        latitudeIda: null,
+        longitudeIda: null,
+        enderecoVolta: null,
+        latitudeVolta: null,
+        longitudeVolta: null,
+      });
+    }
+    if (rotaVoltaFinal) {
+      vinculosIniciais.push({
+        rotaId: String(rotaVoltaFinal),
+        ida: false,
+        volta: true,
+        ordemIda: null,
+        ordemVolta: data.ordemNaRotaVolta ?? null,
+        enderecoIda: null,
+        latitudeIda: null,
+        longitudeIda: null,
+        enderecoVolta: null,
+        latitudeVolta: null,
+        longitudeVolta: null,
+      });
+    }
+  }
+
   const aluno = await models.Aluno.create({
     nome: data.nome,
     escola: data.escola,
@@ -113,6 +190,7 @@ const createAluno = async (data) => {
     diaVencimentoMensalidade:
       data.diaVencimentoMensalidade !== undefined ? data.diaVencimentoMensalidade : null,
     agendaEnderecos: normalizarAgendaEnderecos(data.agendaEnderecos),
+    vinculosRotas: Array.isArray(data.vinculosRotas) ? data.vinculosRotas : vinculosIniciais,
   });
 
   return await getAlunoById(aluno.id);
@@ -144,12 +222,21 @@ const updateAluno = async (id, data, existingAluno = null) => {
   if (data.responsavelId !== undefined) updateData.responsavelId = data.responsavelId;
   if (data.modalidade !== undefined) {
     updateData.modalidade = data.modalidade;
+    const vinculosAtuais = extrairVinculosEfetivos(aluno);
     if (data.modalidade === "APENAS_IDA") {
-      updateData.rotaVoltaId = null;
-      updateData.ordemNaRotaVolta = null;
+      const ajustados = vinculosAtuais
+        .map((v) => ({ ...v, volta: false, ordemVolta: null }))
+        .filter((v) => v.ida);
+      updateData.vinculosRotas = ajustados;
+      const fks = sincronizarFKsLegadas(ajustados, data.modalidade);
+      Object.assign(updateData, fks);
     } else if (data.modalidade === "APENAS_VOLTA") {
-      updateData.rotaIdaId = null;
-      updateData.ordemNaRotaIda = null;
+      const ajustados = vinculosAtuais
+        .map((v) => ({ ...v, ida: false, ordemIda: null }))
+        .filter((v) => v.volta);
+      updateData.vinculosRotas = ajustados;
+      const fks = sincronizarFKsLegadas(ajustados, data.modalidade);
+      Object.assign(updateData, fks);
     }
   }
   if (data.enderecoEmbarque !== undefined) updateData.enderecoEmbarque = data.enderecoEmbarque;
@@ -167,6 +254,9 @@ const updateAluno = async (id, data, existingAluno = null) => {
   if (data.diaVencimentoMensalidade !== undefined) updateData.diaVencimentoMensalidade = data.diaVencimentoMensalidade;
   if (data.agendaEnderecos !== undefined) {
     updateData.agendaEnderecos = normalizarAgendaEnderecos(data.agendaEnderecos);
+  }
+  if (Array.isArray(data.vinculosRotas)) {
+    updateData.vinculosRotas = data.vinculosRotas;
   }
 
   if (Object.keys(updateData).length > 0) {
@@ -186,6 +276,8 @@ const deleteAluno = async (id, existingAluno = null) => {
   return true;
 };
 
+// Vincula um aluno a uma rota preservando vínculos em OUTRAS rotas (ex.: Manhã + Tarde)
+// e permitindo opcionalmente endereços próprios para aquela rota específica!
 const associarAlunoARota = async (alunoId, rotaId, options = {}) => {
   const aluno = await models.Aluno.findByPk(alunoId);
   if (!aluno) {
@@ -232,21 +324,60 @@ const associarAlunoARota = async (alunoId, rotaId, options = {}) => {
     await rotaService.validarCapacidadeRota(rota.id, "VOLTA", aluno.id);
   }
 
-  const updateData = {};
-  if (vaiIda) {
-    updateData.rotaIdaId = rota.id;
-    if (options.ordemNaRota !== undefined) {
-      updateData.ordemNaRotaIda = options.ordemNaRota;
-    }
-  }
-  if (vaiVolta) {
-    updateData.rotaVoltaId = rota.id;
-    if (options.ordemNaRota !== undefined) {
-      updateData.ordemNaRotaVolta = options.ordemNaRota;
-    }
+  const vinculos = extrairVinculosEfetivos(aluno);
+  const rotaIdStr = String(rota.id);
+  const existenteIdx = vinculos.findIndex((v) => String(v.rotaId) === rotaIdStr);
+  const anterior = existenteIdx >= 0 ? vinculos[existenteIdx] : null;
+
+  const novoVinculo = {
+    rotaId: rotaIdStr,
+    ida: vaiIda,
+    volta: vaiVolta,
+    ordemIda:
+      vaiIda && options.ordemNaRota !== undefined
+        ? options.ordemNaRota
+        : (anterior?.ordemIda ?? null),
+    ordemVolta:
+      vaiVolta && options.ordemNaRota !== undefined
+        ? options.ordemNaRota
+        : (anterior?.ordemVolta ?? null),
+    enderecoIda:
+      options.enderecoIda !== undefined
+        ? (String(options.enderecoIda || "").trim() || null)
+        : (anterior?.enderecoIda ?? null),
+    latitudeIda:
+      options.latitudeIda !== undefined
+        ? normalizarCoord(options.latitudeIda)
+        : (anterior?.latitudeIda ?? null),
+    longitudeIda:
+      options.longitudeIda !== undefined
+        ? normalizarCoord(options.longitudeIda)
+        : (anterior?.longitudeIda ?? null),
+    enderecoVolta:
+      options.enderecoVolta !== undefined
+        ? (String(options.enderecoVolta || "").trim() || null)
+        : (anterior?.enderecoVolta ?? null),
+    latitudeVolta:
+      options.latitudeVolta !== undefined
+        ? normalizarCoord(options.latitudeVolta)
+        : (anterior?.latitudeVolta ?? null),
+    longitudeVolta:
+      options.longitudeVolta !== undefined
+        ? normalizarCoord(options.longitudeVolta)
+        : (anterior?.longitudeVolta ?? null),
+  };
+
+  if (existenteIdx >= 0) {
+    vinculos[existenteIdx] = novoVinculo;
+  } else {
+    vinculos.push(novoVinculo);
   }
 
-  await aluno.update(updateData);
+  const fks = sincronizarFKsLegadas(vinculos, aluno.modalidade);
+  await aluno.update({
+    vinculosRotas: vinculos,
+    ...fks,
+  });
 
   if (options.ordemNaRota === undefined) {
     if (vaiIda) {
@@ -273,22 +404,36 @@ const desassociarAlunoDaRota = async (alunoId, rotaId, options = {}) => {
   }
 
   const sentidoAlvo = options.sentido ? String(options.sentido).toUpperCase() : "AMBOS";
-  const updateData = {};
+  const rotaIdStr = String(rotaId);
+  const vinculos = extrairVinculosEfetivos(aluno);
+  const idx = vinculos.findIndex((v) => String(v.rotaId) === rotaIdStr);
 
-  if ((sentidoAlvo === "IDA" || sentidoAlvo === "AMBOS") && aluno.rotaIdaId === rotaId) {
-    updateData.rotaIdaId = null;
-    updateData.ordemNaRotaIda = null;
-  }
-  if ((sentidoAlvo === "VOLTA" || sentidoAlvo === "AMBOS") && aluno.rotaVoltaId === rotaId) {
-    updateData.rotaVoltaId = null;
-    updateData.ordemNaRotaVolta = null;
-  }
-
-  if (Object.keys(updateData).length === 0) {
+  if (idx < 0) {
     throw new AppError("O aluno informado não está associado a esta rota.", 400);
   }
 
-  await aluno.update(updateData);
+  const atual = { ...vinculos[idx] };
+  if (sentidoAlvo === "IDA" || sentidoAlvo === "AMBOS") {
+    atual.ida = false;
+    atual.ordemIda = null;
+  }
+  if (sentidoAlvo === "VOLTA" || sentidoAlvo === "AMBOS") {
+    atual.volta = false;
+    atual.ordemVolta = null;
+  }
+
+  if (!atual.ida && !atual.volta) {
+    vinculos.splice(idx, 1);
+  } else {
+    vinculos[idx] = atual;
+  }
+
+  const fks = sincronizarFKsLegadas(vinculos, aluno.modalidade);
+  await aluno.update({
+    vinculosRotas: vinculos,
+    ...fks,
+  });
+
   await rotaService.otimizarRota(rotaId, null, { sentido: "IDA", salvarNoBanco: true });
   await rotaService.otimizarRota(rotaId, null, { sentido: "VOLTA", salvarNoBanco: true });
 
@@ -301,12 +446,14 @@ const getAlunosByRota = async (rotaId) => {
     throw new AppError("Rota não encontrada.", 404);
   }
 
-  return await models.Aluno.findAll({
-    where: {
-      [Op.or]: [{ rotaIdaId: rotaId }, { rotaVoltaId: rotaId }],
-    },
+  const todos = await models.Aluno.findAll({
     include: getAlunoIncludes(),
   });
+  const rotaIdStr = String(rotaId);
+
+  return todos.filter((aluno) =>
+    extrairVinculosEfetivos(aluno).some((v) => String(v.rotaId) === rotaIdStr),
+  );
 };
 
 const getAlunosByResponsavel = async (responsavelId) => {

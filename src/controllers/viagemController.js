@@ -228,6 +228,17 @@ const getViagensPublico = async (req, res) => {
     .sort((a, b) => String(a.data).localeCompare(String(b.data)));
 
   if (String(meta) === "1" || String(meta) === "true") {
+    const vinculos = rotaService.extrairVinculosEfetivos(aluno);
+    const rotasIds = [...new Set(vinculos.map((v) => v.rotaId))];
+    const rotasVinculadas =
+      rotasIds.length > 0
+        ? await models.Rota.findAll({
+            where: { id: rotasIds },
+            attributes: ["id", "nome", "turno"],
+          })
+        : [];
+    const turnosVinculados = [...new Set(rotasVinculadas.map((r) => r.turno))];
+
     return res.status(200).send({
       hojeServidor: hoje,
       aluno: {
@@ -239,6 +250,7 @@ const getViagensPublico = async (req, res) => {
         enderecoDesembarque: aluno.enderecoDesembarque || null,
         turnoRotaIda: aluno.rotaIda?.turno || null,
         turnoRotaVolta: aluno.rotaVolta?.turno || null,
+        turnosVinculados,
       },
       viagens: viagensAtivas,
       alteracoesPontuais: pontuaisAtivas,
@@ -286,7 +298,7 @@ const deleteViagemPublico = async (req, res) => {
 
 const salvarEnderecoUrgenciaPublico = async (req, res) => {
   const { alunoId } = req.params;
-  const { data, sentido, endereco, observacao, latitude, longitude } =
+  const { data, turno, sentido, endereco, observacao, latitude, longitude } =
     req.body || {};
 
   const aluno = await models.Aluno.findByPk(alunoId);
@@ -298,6 +310,11 @@ const salvarEnderecoUrgenciaPublico = async (req, res) => {
   const enderecoLimpo = String(endereco || "").trim();
   if (enderecoLimpo.length < 4) {
     throw new AppError("Informe o endereço completo para a alteração pontual.", 400);
+  }
+
+  let turnoNorm = String(turno || "AMBOS").toUpperCase();
+  if (turnoNorm !== "MANHA" && turnoNorm !== "TARDE") {
+    turnoNorm = "AMBOS";
   }
 
   let sentidoNorm = String(sentido || "AMBOS").toUpperCase();
@@ -327,9 +344,12 @@ const salvarEnderecoUrgenciaPublico = async (req, res) => {
     Array.isArray(aluno.alteracoesPontuais) ? aluno.alteracoesPontuais : []
   ).filter((p) => p && String(p.data || "").slice(0, 10) >= hoje);
 
-  // Substitui alteração existente na mesma data com sentido igual (ou se AMBOS substitui ambos)
+  // Substitui alteração existente na mesma data + turno + sentido
   const restantes = atuais.filter((p) => {
     if (String(p.data).slice(0, 10) !== dataValida) return true;
+    const pt = String(p.turno || "AMBOS").toUpperCase();
+    const mesmoTurno = turnoNorm === "AMBOS" || pt === "AMBOS" || pt === turnoNorm;
+    if (!mesmoTurno) return true;
     if (sentidoNorm === "AMBOS" || p.sentido === "AMBOS") return false;
     return p.sentido !== sentidoNorm;
   });
@@ -337,6 +357,7 @@ const salvarEnderecoUrgenciaPublico = async (req, res) => {
   const novoItem = {
     id: `urg-${Date.now()}`,
     data: dataValida,
+    turno: turnoNorm,
     sentido: sentidoNorm,
     apelido: observacao
       ? `Urgência (${String(observacao).trim()})`
@@ -353,25 +374,25 @@ const salvarEnderecoUrgenciaPublico = async (req, res) => {
 
   await aluno.update({ alteracoesPontuais: novaLista });
 
-  // Recalcula rota de hoje automaticamente se aplicável
+  // Recalcula rotas vinculadas de hoje automaticamente se aplicável
   try {
     if (dataValida === hoje) {
-      if (aluno.rotaIdaId && (sentidoNorm === "IDA" || sentidoNorm === "AMBOS")) {
-        await rotaService.otimizarRota(aluno.rotaIdaId, null, {
-          data: dataValida,
-          sentido: "IDA",
-          salvarNoBanco: true,
-        });
-      }
-      if (
-        aluno.rotaVoltaId &&
-        (sentidoNorm === "VOLTA" || sentidoNorm === "AMBOS")
-      ) {
-        await rotaService.otimizarRota(aluno.rotaVoltaId, null, {
-          data: dataValida,
-          sentido: "VOLTA",
-          salvarNoBanco: true,
-        });
+      const vinculos = rotaService.extrairVinculosEfetivos(aluno);
+      for (const v of vinculos) {
+        if (v.ida && (sentidoNorm === "IDA" || sentidoNorm === "AMBOS")) {
+          await rotaService.otimizarRota(v.rotaId, null, {
+            data: dataValida,
+            sentido: "IDA",
+            salvarNoBanco: true,
+          });
+        }
+        if (v.volta && (sentidoNorm === "VOLTA" || sentidoNorm === "AMBOS")) {
+          await rotaService.otimizarRota(v.rotaId, null, {
+            data: dataValida,
+            sentido: "VOLTA",
+            salvarNoBanco: true,
+          });
+        }
       }
     }
 
@@ -381,10 +402,16 @@ const salvarEnderecoUrgenciaPublico = async (req, res) => {
         : sentidoNorm === "VOLTA"
           ? "só na volta"
           : "na ida e na volta";
+    const turnoTexto =
+      turnoNorm === "MANHA"
+        ? " • Manhã"
+        : turnoNorm === "TARDE"
+          ? " • Tarde"
+          : "";
     await models.Notificacao.create({
       alunoId,
       tipo: "GERAL",
-      mensagem: `📍 Endereço temporário de ${aluno.nome} em ${dataValida} (${sentidoTexto}): ${enderecoLimpo}`,
+      mensagem: `📍 Endereço temporário de ${aluno.nome} em ${dataValida}${turnoTexto} (${sentidoTexto}): ${enderecoLimpo}`,
     });
   } catch (err) {
     console.error("Aviso ao recalcular/notificar urgência de endereço:", err?.message || err);

@@ -102,6 +102,11 @@ const getAlunoModel = (sequelize, { DataTypes }) => {
         allowNull: true,
         defaultValue: [],
       },
+      vinculosRotas: {
+        type: DataTypes.JSONB,
+        allowNull: true,
+        defaultValue: [],
+      },
     },
     {
       tableName: "alunos",
