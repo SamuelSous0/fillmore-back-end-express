@@ -2,85 +2,6 @@ import models from "../models/index.js";
 import { viagemService, alunoService, rotaService } from "../services/index.js";
 import { AppError } from "../utils/index.js";
 
-const DIAS_NOMES_PT = [
-  "Domingo",
-  "Segunda-feira",
-  "Terça-feira",
-  "Quarta-feira",
-  "Quinta-feira",
-  "Sexta-feira",
-  "Sábado",
-];
-
-const DIAS_CURTOS_PT = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
-
-const formatarDataBR = (iso) => {
-  const p = String(iso || "").slice(0, 10).split("-");
-  return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : iso;
-};
-
-const validarAlunoTemTransporteNaData = async (
-  aluno,
-  dataISO,
-  turnoAlvo = "AMBOS",
-  sentidoAlvo = "AMBOS",
-) => {
-  const { vinculos, programacaoSemanal, diasComTransporte } =
-    await rotaService.obterProgramacaoSemanalAluno(aluno);
-
-  if (vinculos.length === 0) {
-    throw new AppError(
-      "Este aluno ainda não está vinculado a nenhuma rota escolar.",
-      400,
-    );
-  }
-
-  const diaSemana = rotaService.extrairDiaSemana(dataISO);
-  const diaProg = programacaoSemanal[String(diaSemana)];
-  const nomeDia = DIAS_NOMES_PT[diaSemana] || "este dia";
-  const listaDias = diasComTransporte.map((d) => DIAS_CURTOS_PT[d]).join(", ");
-
-  if (!diaProg || Object.keys(diaProg).length === 0) {
-    throw new AppError(
-      `${aluno.nome} não tem aula/transporte programado para ${nomeDia} (${formatarDataBR(dataISO)}). Dias com transporte: ${listaDias || "nenhum"}.`,
-      400,
-    );
-  }
-
-  const tUpper = String(turnoAlvo || "AMBOS").toUpperCase();
-  const sUpper = String(sentidoAlvo || "AMBOS").toUpperCase();
-
-  const turnosDoDia =
-    tUpper === "MANHA" || tUpper === "TARDE"
-      ? diaProg[tUpper]
-        ? [tUpper]
-        : []
-      : Object.keys(diaProg);
-
-  if (turnosDoDia.length === 0) {
-    const labelTurno = tUpper === "MANHA" ? "Manhã" : "Tarde";
-    throw new AppError(
-      `${aluno.nome} não possui transporte no turno da ${labelTurno} nesta ${nomeDia} (${formatarDataBR(dataISO)}).`,
-      400,
-    );
-  }
-
-  if (sUpper === "IDA" || sUpper === "VOLTA") {
-    const algumTurnoTemSentido = turnosDoDia.some((t) =>
-      (diaProg[t] || []).includes(sUpper),
-    );
-    if (!algumTurnoTemSentido) {
-      const outro = sUpper === "IDA" ? "Volta" : "Ida";
-      throw new AppError(
-        `Neste dia e turno, ${aluno.nome} só possui transporte na ${outro}.`,
-        400,
-      );
-    }
-  }
-
-  return true;
-};
-
 const getHojeRecifeISO = () =>
   new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Recife",
@@ -225,18 +146,11 @@ const createViagem = async (req, res) => {
     motivoCancelamento,
   } = req.body || {};
 
-  const aluno = await verificarPermissaoGerenciamento(alunoId, req);
+  await verificarPermissaoGerenciamento(alunoId, req);
 
   if (!data || !turnoCancelado) {
     throw new AppError("Data e turno cancelado são obrigatórios.", 400);
   }
-
-  await validarAlunoTemTransporteNaData(
-    aluno,
-    data,
-    turnoCancelado,
-    sentidoCancelado || "AMBOS",
-  );
 
   const ehResponsavel = req.user?.tipo === "RESPONSAVEL";
 
@@ -314,7 +228,37 @@ const getViagensPublico = async (req, res) => {
     .sort((a, b) => String(a.data).localeCompare(String(b.data)));
 
   if (String(meta) === "1" || String(meta) === "true") {
-    const prog = await rotaService.obterProgramacaoSemanalAluno(aluno);
+    const vinculos = rotaService.extrairVinculosEfetivos(aluno);
+    const rotasIds = [...new Set(vinculos.map((v) => v.rotaId))];
+    const rotasVinculadas =
+      rotasIds.length > 0
+        ? await models.Rota.findAll({
+            where: { id: rotasIds },
+            attributes: ["id", "nome", "turno", "diasSemana"],
+          })
+        : [];
+    const mapaRotas = new Map(rotasVinculadas.map((r) => [String(r.id), r]));
+    const turnosVinculados = [...new Set(rotasVinculadas.map((r) => r.turno))];
+
+    const gradeRotas = vinculos
+      .map((v) => {
+        const r = mapaRotas.get(String(v.rotaId));
+        if (!r) return null;
+        const diasRota = rotaService.normalizarDiasSemanaRota(r.diasSemana, true);
+        const diasEfetivos =
+          Array.isArray(v.diasSemana) && v.diasSemana.length > 0
+            ? v.diasSemana.map(Number).filter((d) => diasRota.includes(d))
+            : diasRota;
+        return {
+          rotaId: String(r.id),
+          nome: r.nome,
+          turno: r.turno,
+          diasSemana: diasEfetivos,
+          ida: Boolean(v.ida),
+          volta: Boolean(v.volta),
+        };
+      })
+      .filter(Boolean);
 
     return res.status(200).send({
       hojeServidor: hoje,
@@ -327,9 +271,8 @@ const getViagensPublico = async (req, res) => {
         enderecoDesembarque: aluno.enderecoDesembarque || null,
         turnoRotaIda: aluno.rotaIda?.turno || null,
         turnoRotaVolta: aluno.rotaVolta?.turno || null,
-        turnosVinculados: prog.turnosVinculados,
-        diasComTransporte: prog.diasComTransporte,
-        programacaoSemanal: prog.programacaoSemanal,
+        turnosVinculados,
+        gradeRotas,
       },
       viagens: viagensAtivas,
       alteracoesPontuais: pontuaisAtivas,
@@ -350,19 +293,10 @@ const createViagemPublico = async (req, res) => {
   }
 
   const dataValida = validarDataHojeOuFutura(data);
-  const turnoParaValidar = turnoCancelado || "AMBOS";
-  const sentidoParaValidar = sentidoCancelado || "AMBOS";
-
-  await validarAlunoTemTransporteNaData(
-    aluno,
-    dataValida,
-    turnoParaValidar,
-    sentidoParaValidar,
-  );
 
   const viagem = await viagemService.createViagem(alunoId, {
     data: dataValida,
-    turnoCancelado: turnoParaValidar,
+    turnoCancelado: turnoCancelado || "AMBOS",
     sentidoCancelado,
     canceladaPeloResponsavel: true,
     motivoCancelamento:
@@ -409,10 +343,15 @@ const salvarEnderecoUrgenciaPublico = async (req, res) => {
   if (sentidoNorm !== "IDA" && sentidoNorm !== "VOLTA") {
     sentidoNorm = "AMBOS";
   }
-  if (aluno.modalidade === "APENAS_IDA") sentidoNorm = "IDA";
-  if (aluno.modalidade === "APENAS_VOLTA") sentidoNorm = "VOLTA";
 
-  await validarAlunoTemTransporteNaData(aluno, dataValida, turnoNorm, sentidoNorm);
+  const validado = await viagemService.validarViagemProgramadaDoAluno(
+    aluno,
+    dataValida,
+    turnoNorm,
+    sentidoNorm,
+  );
+  turnoNorm = validado.turnoFinal;
+  sentidoNorm = validado.sentidoFinal;
 
   let latFinal =
     latitude !== null && latitude !== undefined && latitude !== ""

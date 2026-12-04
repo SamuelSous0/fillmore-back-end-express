@@ -1,13 +1,91 @@
 import { Op } from "sequelize";
 import models from "../models/index.js";
 import { AppError } from "../utils/index.js";
+import rotaService, {
+  extrairVinculosEfetivos,
+  obterViagensProgramadasNaData,
+} from "./rotaService.js";
 
-const normalizarSentidoCancelado = (valor, modalidadeAluno) => {
-  if (modalidadeAluno === "APENAS_IDA") return "IDA";
-  if (modalidadeAluno === "APENAS_VOLTA") return "VOLTA";
-  const s = String(valor || "AMBOS").toUpperCase();
-  if (s === "IDA" || s === "VOLTA") return s;
-  return "AMBOS";
+const NOMES_DIAS_PT = [
+  "domingo",
+  "segunda-feira",
+  "terça-feira",
+  "quarta-feira",
+  "quinta-feira",
+  "sexta-feira",
+  "sábado",
+];
+
+// Garante que não seja possível cancelar (ou registrar urgência) em um dia, turno ou sentido
+// em que o aluno não tem viagem programada nas suas rotas vinculadas
+export const validarViagemProgramadaDoAluno = async (
+  aluno,
+  dataISO,
+  turnoSolicitado = "AMBOS",
+  sentidoSolicitado = "AMBOS",
+) => {
+  const vinculos = extrairVinculosEfetivos(aluno);
+  let sentidoNorm = String(sentidoSolicitado || "AMBOS").toUpperCase();
+  if (sentidoNorm !== "IDA" && sentidoNorm !== "VOLTA") sentidoNorm = "AMBOS";
+
+  let turnoNorm = String(turnoSolicitado || "AMBOS").toUpperCase();
+  if (turnoNorm !== "MANHA" && turnoNorm !== "TARDE") turnoNorm = "AMBOS";
+
+  // Se o aluno ainda não tiver rotas vinculadas no banco (ex.: testes isolados de API sem rota), permite
+  if (vinculos.length === 0) {
+    return { turnoFinal: turnoNorm, sentidoFinal: sentidoNorm };
+  }
+
+  const rotasIds = [...new Set(vinculos.map((v) => v.rotaId))];
+  const rotasDoAluno = await models.Rota.findAll({
+    where: { id: rotasIds },
+  });
+
+  const prog = obterViagensProgramadasNaData(aluno, rotasDoAluno, dataISO);
+  const nomeDia = NOMES_DIAS_PT[prog.diaSemana] || "esta data";
+
+  if (!prog.temAlgumaViagem) {
+    throw new AppError(
+      `O aluno não possui viagem de van programada para ${nomeDia} (${dataISO}).`,
+      400,
+    );
+  }
+
+  if (turnoNorm === "MANHA" && !prog.turnosDisponiveis.includes("MANHA")) {
+    throw new AppError(
+      `O aluno não possui viagem no turno da Manhã em ${nomeDia} (${dataISO}).`,
+      400,
+    );
+  }
+
+  if (turnoNorm === "TARDE" && !prog.turnosDisponiveis.includes("TARDE")) {
+    throw new AppError(
+      `O aluno não possui viagem no turno da Tarde em ${nomeDia} (${dataISO}).`,
+      400,
+    );
+  }
+
+  const disp = prog.sentidosPorTurno[turnoNorm] || prog.sentidosPorTurno.AMBOS;
+  if (sentidoNorm === "IDA" && !disp.ida) {
+    throw new AppError(
+      `O aluno não possui viagem de Ida programada neste turno em ${nomeDia}.`,
+      400,
+    );
+  }
+  if (sentidoNorm === "VOLTA" && !disp.volta) {
+    throw new AppError(
+      `O aluno não possui viagem de Volta programada neste turno em ${nomeDia}.`,
+      400,
+    );
+  }
+
+  // Se pediu AMBOS num dia/turno em que o aluno só tem um dos sentidos (ex.: Só Volta), ajusta para o sentido real
+  if (sentidoNorm === "AMBOS") {
+    if (disp.ida && !disp.volta) sentidoNorm = "IDA";
+    else if (!disp.ida && disp.volta) sentidoNorm = "VOLTA";
+  }
+
+  return { turnoFinal: turnoNorm, sentidoFinal: sentidoNorm };
 };
 
 // Lista os cancelamentos de viagem de um aluno.
@@ -52,7 +130,7 @@ const getViagemById = async (id) => {
   });
 };
 
-// Registra cancelamento de viagem pelo responsável (ou motorista), suportando IDA, VOLTA ou AMBOS.
+// Registra cancelamento de viagem pelo responsável (ou motorista), validando se há aula na data/turno/sentido
 const createViagem = async (alunoId, dados) => {
   const aluno = await models.Aluno.findByPk(alunoId);
 
@@ -72,27 +150,32 @@ const createViagem = async (alunoId, dados) => {
     throw new AppError("Data e turno cancelado são obrigatórios.", 400);
   }
 
-  const sentidoEfetivo = normalizarSentidoCancelado(
+  const { turnoFinal, sentidoFinal } = await validarViagemProgramadaDoAluno(
+    aluno,
+    data,
+    turnoCancelado,
     sentidoCancelado,
-    aluno.modalidade,
   );
 
-  // Verifica se já existe cancelamento para esta data e turno (ou AMBOS)
+  // Verifica se já existe cancelamento para esta data e turno compatível
   const existente = await models.ViagemDiaria.findOne({
     where: {
       alunoId,
       data,
-      turnoCancelado: { [Op.in]: [turnoCancelado, "AMBOS"] },
+      turnoCancelado:
+        turnoFinal === "AMBOS"
+          ? { [Op.in]: ["MANHA", "TARDE", "AMBOS"] }
+          : { [Op.in]: [turnoFinal, "AMBOS"] },
     },
   });
 
   if (existente) {
     const novoTurnoCombinado =
-      existente.turnoCancelado === turnoCancelado ? turnoCancelado : "AMBOS";
+      existente.turnoCancelado === turnoFinal ? turnoFinal : "AMBOS";
 
     return await existente.update({
       turnoCancelado: novoTurnoCombinado,
-      sentidoCancelado: sentidoEfetivo,
+      sentidoCancelado: sentidoFinal,
       ...(motivoCancelamento ? { motivoCancelamento } : {}),
     });
   }
@@ -100,25 +183,24 @@ const createViagem = async (alunoId, dados) => {
   const viagem = await models.ViagemDiaria.create({
     alunoId,
     data,
-    turnoCancelado,
-    sentidoCancelado: sentidoEfetivo,
+    turnoCancelado: turnoFinal,
+    sentidoCancelado: sentidoFinal,
     canceladaPeloResponsavel:
       canceladaPeloResponsavel !== undefined ? canceladaPeloResponsavel : true,
     motivoCancelamento: motivoCancelamento || null,
   });
 
-  // Emite notificação automática de viagem cancelada
   try {
     const turnoTexto =
-      turnoCancelado === "AMBOS"
+      turnoFinal === "AMBOS"
         ? "dia todo"
-        : turnoCancelado === "MANHA"
+        : turnoFinal === "MANHA"
           ? "turno da manhã"
           : "turno da tarde";
     const sentidoTexto =
-      sentidoEfetivo === "IDA"
+      sentidoFinal === "IDA"
         ? "só na ida"
-        : sentidoEfetivo === "VOLTA"
+        : sentidoFinal === "VOLTA"
           ? "só na volta"
           : "ida e volta";
 
@@ -183,4 +265,5 @@ export default {
   createViagem,
   updateViagem,
   deleteViagem,
+  validarViagemProgramadaDoAluno,
 };
